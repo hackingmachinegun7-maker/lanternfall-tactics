@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Lanternfall Tactics</title>
+<style>html,body{margin:0;background:#10131f;height:100%;display:flex;align-items:center;justify-content:center}canvas{box-shadow:0 20px 60px #000;border-radius:10px}</style>
+</head><body>
+<canvas id="c" width="1280" height="720"></canvas>
+<script>
+'use strict';
+// Lanternfall Tactics — original turn-based tactics. Defend the last lanterns of Embervale.
+const cv=document.getElementById('c'),x=cv.getContext('2d');
+const W=1280,H=720,COLS=10,ROWS=8,T=72,OX=40,OY=84;
+const q=new URLSearchParams(location.search),seed=+q.get('seed')||7,shot=q.get('shot');
+let rngS=seed*9301+49297;const rnd=()=>{rngS=(rngS*9301+49297)%233280;return rngS/233280};
+const TERRAIN=[ // . plain f forest(cover) w water(block) h hill(+range)
+'..........',
+'.ff....ff.',
+'.f..ww..f.',
+'....ww..h.',
+'.h..ww....',
+'....ww..f.',
+'.ff....ff.',
+'..........'];
+const tAt=(cx,cy)=>TERRAIN[cy][cx];
+const key=(a,b)=>a+','+b;
+let units,turn,round,sel,moves,targets,phase,log,fx,hover,over,shake;
+function U(name,side,cls,cx,cy,hp,atk,move,rng,color,icon){return{name,side,cls,cx,cy,hp,maxhp:hp,atk,move,rng,color,icon,done:false,px:0,py:0,flash:0}}
+function reset(){
+ units=[
+  U('Bram','P','Knight',1,3,26,8,3,1,'#4da3ff','♞'),
+  U('Wren','P','Archer',1,5,17,7,3,3,'#57d98d','➶'),
+  U('Sable','P','Mage',0,4,15,10,2,2,'#c792ff','✦'),
+  U('Mira','P','Cleric',0,2,18,5,3,2,'#ffd166','✚'),
+  U('Grik','E','Imp',8,2,16,6,3,1,'#ff6b6b','♟'),
+  U('Vex','E','Stinger',9,4,14,7,4,1,'#ff8c42','♟'),
+  U('Moss','E','Brute',8,5,30,9,2,1,'#e5484d','♜'),
+  U('Nyx','E','Hexer',9,1,14,8,2,3,'#ff5d8f','♝'),
+  U('Pip','E','Imp',8,6,16,6,3,1,'#ff6b6b','♟')];
+ units.forEach(u=>{u.px=OX+u.cx*T+T/2;u.py=OY+u.cy*T+T/2});
+ turn='P';round=1;sel=null;moves=new Map();targets=[];phase='select';over=null;shake=0;fx=[];
+ log=['Round 1 — your move, Lanternkeeper.','Defeat the Ember imps. Forest = cover, hill = +1 range.'];
+ if(shot==='play'){sel=units[1];computeMoves(sel);fx.push({t:'-7',cx:8,cy:2,c:'#fff',a:1});units[4].hp=9;log=['Wren loosed an arrow — Grik takes 7!','Select a unit, move, then strike.']}
+ if(shot==='enemy'){turn='E';phase='enemy';log=['Enemy turn — the imps advance!','Moss the Brute lumbers forward…']}
+ if(shot==='end'){over='win';units=units.filter(u=>u.side==='P');units[0].hp=19;units[1].hp=12;log=['Victory! The lanterns still burn.']}
+}
+const alive=()=>units.filter(u=>u.hp>0);
+const unitAt=(cx,cy)=>alive().find(u=>u.cx===cx&&u.cy===cy);
+function computeMoves(u){
+ moves=new Map([[key(u.cx,u.cy),0]]);let frontier=[[u.cx,u.cy]];
+ for(let step=1;step<=u.move;step++){let next=[];
+  for(const[cx,cy]of frontier)for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){
+   const nx=cx+dx,ny=cy+dy;if(nx<0||ny<0||nx>=COLS||ny>=ROWS)continue;
+   if(tAt(nx,ny)==='w'||moves.has(key(nx,ny)))continue;
+   const occ=unitAt(nx,ny);if(occ&&occ.side!==u.side)continue;
+   moves.set(key(nx,ny),step);next.push([nx,ny]);}
+  frontier=next;}
+ // cannot stop on occupied tile
+ for(const k of[...moves.keys()]){const[a,b]=k.split(',').map(Number);const o=unitAt(a,b);if(o&&o!==u)moves.delete(k)}
+ computeTargets(u);
+}
+function effRange(u){return u.rng+(tAt(u.cx,u.cy)==='h'?1:0)}
+function computeTargets(u){
+ targets=alive().filter(e=>e.side!==u.side&&Math.abs(e.cx-u.cx)+Math.abs(e.cy-u.cy)<=effRange(u)&&Math.abs(e.cx-u.cx)+Math.abs(e.cy-u.cy)>=1);
+ if(u.cls==='Cleric')targets=targets.concat(alive().filter(e=>e.side===u.side&&e!==u&&e.hp<e.maxhp&&Math.abs(e.cx-u.cx)+Math.abs(e.cy-u.cy)<=effRange(u)));
+}
+function say(s){log.push(s);if(log.length>5)log.shift()}
+function strike(a,d){
+ const heal=a.cls==='Cleric'&&d.side===a.side;
+ let dmg=heal?-(6+Math.floor(rnd()*4)):a.atk+Math.floor(rnd()*3)-1;
+ const flank=!heal&&alive().some(u=>u.side===a.side&&u!==a&&Math.abs(u.cx-d.cx)+Math.abs(u.cy-d.cy)===1);
+ if(flank)dmg+=2;
+ if(!heal&&tAt(d.cx,d.cy)==='f')dmg=Math.max(1,dmg-2);
+ d.hp=Math.max(0,Math.min(d.maxhp,d.hp-dmg));d.flash=8;shake=heal?0:5;
+ fx.push({t:heal?'+'+(-dmg):'-'+dmg,cx:d.cx,cy:d.cy,c:heal?'#7dff9a':'#ffffff',a:1});
+ say(heal?`${a.name} mends ${d.name} for ${-dmg}.`:`${a.name} hits ${d.name} for ${dmg}${tAt(d.cx,d.cy)==='f'?' (forest cover)':''}.`);
+ if(d.hp<=0)say(`${d.name} falls!`);
+ a.done=true;sel=null;moves.clear();targets=[];
+ checkEnd();
+}
+function checkEnd(){
+ if(!alive().some(u=>u.side==='E')){over='win';say('Victory! The lanterns still burn.')}
+ else if(!alive().some(u=>u.side==='P')){over='lose';say('Defeat… the last lantern gutters out.')}
+}
+function endTurn(){
+ if(over)return;
+ if(turn==='P'){turn='E';phase='enemy';sel=null;moves.clear();targets=[];say('Enemy turn — the imps advance!');setTimeout(enemyTurn,650)}
+ else{turn='P';round++;alive().filter(u=>u.side==='P').forEach(u=>u.done=false);phase='select';say(`Round ${round} — your move.`)}
+}
+function enemyTurn(){
+ if(over)return;
+ const foes=alive().filter(u=>u.side==='E');let i=0;
+ (function step(){
+  if(over||i>=foes.length){if(!over)endTurn();return}
+  const e=foes[i++];if(e.hp<=0)return step();
+  computeMoves(e);
+  // pick tile minimizing distance to nearest player, prefer attack position
+  let best=[e.cx,e.cy],bestScore=1e9;
+  for(const k of moves.keys()){const[a,b]=k.split(',').map(Number);
+   const d=Math.min(...alive().filter(u=>u.side==='P').map(p=>Math.abs(p.cx-a)+Math.abs(p.cy-b)));
+   const canHit=d<=e.rng+(tAt(a,b)==='h'?1:0)?0:50;
+   const score=canHit+d*2+(tAt(a,b)==='f'?-1:0);
+   if(score<bestScore){bestScore=score;best=[a,b]}}
+  e.cx=best[0];e.cy=best[1];computeTargets(e);
+  const prey=targets.filter(t=>t.side==='P').sort((a,b)=>a.hp-b.hp)[0];
+  if(prey)strike(e,prey);else e.done=true;
+  sel=null;moves.clear();targets=[];
+  setTimeout(step,520);
+ })();
+}
+cv.addEventListener('mousemove',e=>{const r=cv.getBoundingClientRect();hover=[Math.floor(((e.clientX-r.left)*W/r.width-OX)/T),Math.floor(((e.clientY-r.top)*H/r.height-OY)/T)]});
+cv.addEventListener('click',e=>{
+ const r=cv.getBoundingClientRect();
+ const mx=(e.clientX-r.left)*W/r.width,my=(e.clientY-r.top)*H/r.height;
+ if(over){reset();return}
+ if(mx>OX+COLS*T+24&&my>600&&my<656&&turn==='P'){endTurn();return}
+ const cx=Math.floor((mx-OX)/T),cy=Math.floor((my-OY)/T);
+ if(turn!=='P'||cx<0||cy<0||cx>=COLS||cy>=ROWS)return;
+ const u=unitAt(cx,cy);
+ if(sel&&targets.includes(u)){strike(sel,u);return}
+ if(sel&&moves.has(key(cx,cy))&&!(u&&u!==sel)){sel.cx=cx;sel.cy=cy;computeMoves(sel);if(!targets.length){sel.done=true;sel=null;moves.clear()}return}
+ if(u&&u.side==='P'&&!u.done){sel=u;computeMoves(u)}
+});
+addEventListener('keydown',e=>{if(e.code==='Space'&&turn==='P'&&!over){e.preventDefault();endTurn()}if(e.key==='r'||e.key==='R')reset()});
+function rr(a,b,w,h,r){x.beginPath();x.roundRect(a,b,w,h,r)}
+function draw(){
+ x.save();if(shake>0){x.translate((rnd()-.5)*shake,(rnd()-.5)*shake);shake*=.85}
+ const g=x.createLinearGradient(0,0,0,H);g.addColorStop(0,'#1b2140');g.addColorStop(1,'#10131f');x.fillStyle=g;x.fillRect(-10,-10,W+20,H+20);
+ // stars + lantern glow
+ for(let i=0;i<70;i++){x.fillStyle='rgba(255,255,255,'+(.25+.5*((i*37)%10)/10)+')';x.fillRect((i*173)%W,(i*91)%70,2,2)}
+ x.fillStyle='#ffd166';x.font='bold 34px Georgia';x.fillText('🏮 Lanternfall Tactics',40,48);
+ x.fillStyle='#aeb8d8';x.font='16px system-ui';x.fillText(`Round ${round} · ${over?(over==='win'?'Victory!':'Defeat'):turn==='P'?'Your turn — click a unit, move, strike':'Enemy turn…'}`,420,46);
+ // board
+ for(let cy=0;cy<ROWS;cy++)for(let cx=0;cx<COLS;cx++){
+  const t=tAt(cx,cy),px=OX+cx*T,py=OY+cy*T;
+  x.fillStyle=t==='w'?'#2456a6':t==='f'?'#1e4d33':t==='h'?'#6b5a3e':((cx+cy)%2?'#2a3358':'#323c66');
+  rr(px+2,py+2,T-4,T-4,8);x.fill();
+  x.font='24px system-ui';x.textAlign='center';
+  if(t==='f')x.fillText('🌲',px+T/2,py+T/2+8);
+  if(t==='w')x.fillText('〰',px+T/2,py+T/2+8);
+  if(t==='h')x.fillText('⛰',px+T/2,py+T/2+8);
+  x.textAlign='left';
+ }
+ if(sel)for(const k of moves.keys()){const[a,b]=k.split(',').map(Number);
+  x.fillStyle='rgba(87,217,141,.35)';rr(OX+a*T+5,OY+b*T+5,T-10,T-10,8);x.fill()}
+ for(const t of targets){x.strokeStyle=t.side==='P'?'#7dff9a':'#ff4757';x.lineWidth=4;rr(OX+t.cx*T+4,OY+t.cy*T+4,T-8,T-8,9);x.stroke()}
+ // units (smooth slide)
+ for(const u of alive()){
+  u.px+=(OX+u.cx*T+T/2-u.px)*.22;u.py+=(OY+u.cy*T+T/2-u.py)*.22;
+  x.beginPath();x.arc(u.px,u.py+22,20,0,7);x.fillStyle='rgba(0,0,0,.35)';x.fill();
+  x.beginPath();x.arc(u.px,u.py,26,0,7);
+  x.fillStyle=u.flash>0?'#ffffff':u.color;x.fill();if(u.flash>0)u.flash--;
+  x.lineWidth=sel===u?5:3;x.strokeStyle=sel===u?'#ffd166':u.side==='P'?'#dbeafe':'#3a0d12';x.stroke();
+  x.fillStyle='#10131f';x.font='bold 26px system-ui';x.textAlign='center';x.fillText(u.icon,u.px,u.py+9);x.textAlign='left';
+  // hp bar
+  x.fillStyle='#000a';rr(u.px-26,u.py+30,52,9,4);x.fill();
+  x.fillStyle=u.hp/u.maxhp>.4?'#57d98d':'#ff4757';rr(u.px-25,u.py+31,50*u.hp/u.maxhp,7,3);x.fill();
+  x.fillStyle='#fff';x.font='bold 11px system-ui';x.textAlign='center';x.fillText(u.name+' '+u.hp,u.px,u.py-32);x.textAlign='left';
+  if(u.done&&u.side==='P'){x.fillStyle='rgba(16,19,31,.45)';x.beginPath();x.arc(u.px,u.py,26,0,7);x.fill()}
+ }
+ fx=fx.filter(f=>f.a>0);
+ for(const f of fx){x.globalAlpha=f.a;x.fillStyle=f.c;x.font='bold 26px system-ui';x.textAlign='center';
+  x.fillText(f.t,OX+f.cx*T+T/2,OY+f.cy*T+6-(1-f.a)*36);x.textAlign='left';x.globalAlpha=1;f.a-=.016}
+ // side panel: turn order + log
+ const px=OX+COLS*T+24;
+ x.fillStyle='#171d33';rr(px,OY,420,ROWS*T,12);x.fill();x.strokeStyle='#39457a';x.stroke();
+ x.fillStyle='#ffd166';x.font='bold 19px Georgia';x.fillText('Turn order',px+18,OY+32);
+ let yy=OY+58;
+ for(const u of units){x.globalAlpha=u.hp>0?1:.35;
+  x.fillStyle=u.color;x.beginPath();x.arc(px+30,yy-6,11,0,7);x.fill();
+  x.fillStyle='#e8ecff';x.font='15px system-ui';
+  x.fillText(`${u.icon} ${u.name} · ${u.cls}  HP ${Math.max(0,u.hp)}/${u.maxhp}  ATK ${u.atk} MOV ${u.move} RNG ${u.rng}${u.done&&u.side==='P'?' ✓':''}`,px+50,yy);
+  x.globalAlpha=1;yy+=27}
+ x.fillStyle='#ffd166';x.font='bold 19px Georgia';x.fillText('Battle log',px+18,yy+16);yy+=42;
+ x.fillStyle='#aeb8d8';x.font='14px system-ui';
+ for(const s of log){x.fillText(s.length>52?s.slice(0,52)+'…':s,px+18,yy);yy+=21}
+ if(turn==='P'&&!over){x.fillStyle='#57d98d';rr(px+18,600,180,56,10);x.fill();
+  x.fillStyle='#0c2417';x.font='bold 19px system-ui';x.fillText('End Turn ⏎',px+42,636)}
+ x.fillStyle='#7c88b5';x.font='13px system-ui';x.fillText('Space = end turn · R = restart · forest cover −2 dmg · hill +1 range',40,H-16);
+ if(over){x.fillStyle='rgba(10,12,24,.72)';x.fillRect(0,0,W,H);
+  x.fillStyle=over==='win'?'#ffd166':'#ff6b6b';x.font='bold 72px Georgia';x.textAlign='center';
+  x.fillText(over==='win'?'🏮 VICTORY':'🌑 DEFEAT',W/2,320);
+  x.fillStyle='#e8ecff';x.font='24px system-ui';
+  x.fillText(over==='win'?`The lanterns of Embervale burn on — cleared in ${round} rounds.`:'The imps snuff the last lantern…',W/2,372);
+  x.font='19px system-ui';x.fillText('Click anywhere to play again',W/2,424);x.textAlign='left'}
+ x.restore();
+ requestAnimationFrame(draw);
+}
+reset();draw();
+</script></body></html>
